@@ -69,10 +69,11 @@ jobs:
         working-directory: kernel/msm-5.4
         run: |
           set -e
-          # 屏蔽 scm 版本后缀，保证 uname -r 与 CONFIG_LOCALVERSION 完全一致
-          # （否则工作树不干净时会多出一个 '+'，导致原厂 /vendor/lib/modules 加载失败）
-          printf '#!/bin/sh\nexit 0\n' > scripts/setlocalversion
-          chmod +x scripts/setlocalversion
+          # 只掐掉 scm 的 "+" 后缀，保留 CONFIG_LOCALVERSION
+          # （仓库没有 tag 时 setlocalversion 会无条件追加 "+"，导致原厂
+          #   /vendor/lib/modules/*.ko 的 vermagic 对不上而无法加载）
+          sed -i 's|scm=$(scm_version --short)|scm=|' scripts/setlocalversion
+          grep -n 'scm=' scripts/setlocalversion | tail -3
           export PATH="$GITHUB_WORKSPACE/toolchain/bin:$PATH"
           export ARCH=arm64
           export SUBARCH=arm64
