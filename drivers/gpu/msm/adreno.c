@@ -910,6 +910,15 @@ static int adreno_of_parse_pwrlevels(struct adreno_device *adreno_dev,
 			"qcom,bus-max", &level->bus_max);
 	}
 
+	if (pwr->num_pwrlevels > 0) {
+		u32 oc_freq = 940000000;
+		if (pwr->pwrlevels[0].gpu_freq < oc_freq) {
+			pr_info("kgsl: GPU OC %u MHz -> %u MHz\n",
+				pwr->pwrlevels[0].gpu_freq / 1000000, oc_freq / 1000000);
+			pwr->pwrlevels[0].gpu_freq = oc_freq;
+		}
+	}
+
 	adreno_build_opp_table(&device->pdev->dev, pwr);
 	return 0;
 out:
