@@ -911,7 +911,7 @@ static int adreno_of_parse_pwrlevels(struct adreno_device *adreno_dev,
 	}
 
 	if (pwr->num_pwrlevels > 0) {
-		u32 oc_freq = 940000000;
+		u32 oc_freq = 875000000;
 		if (pwr->pwrlevels[0].gpu_freq < oc_freq) {
 			pr_info("kgsl: GPU OC %u MHz -> %u MHz\n",
 				pwr->pwrlevels[0].gpu_freq / 1000000, oc_freq / 1000000);
