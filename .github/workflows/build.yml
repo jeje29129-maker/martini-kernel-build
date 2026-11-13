@@ -15,11 +15,9 @@ jobs:
     timeout-minutes: 180
 
     steps:
-      - uses: actions/checkout@v4
-
-      # runner 在海外，自动选最快 apt 源；换国内自建 runner 时改成清华源
       - name: Configure fast apt mirror
         uses: vegardit/fast-apt-mirror.sh@v1
+        continue-on-error: true
 
       - name: Install build deps
         run: |
@@ -28,6 +26,27 @@ jobs:
             zip unzip curl git make ccache rsync cpio kmod xz-utils lz4 \
             gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu gcc-arm-linux-gnueabi \
             device-tree-compiler
+
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
+        with:
+          path: kernel/msm-5.4
+          fetch-depth: 1
+
+      - name: Checkout vendor/device trees
+        run: |
+          git clone --depth=1 --filter=blob:none --sparse \
+            -b oneplus/sm8350_b_16.0.0_oneplus9rt \
+            https://github.com/one899/android_kernel_modules_and_devicetree_oneplus_sm8350.git /tmp/oplus
+          git -C /tmp/oplus sparse-checkout set vendor device
+          mv /tmp/oplus/vendor ./vendor
+          mv /tmp/oplus/device ./device
+          rm -rf /tmp/oplus
+          ls -ld vendor device kernel/msm-5.4
+          # 验证软链接已可解析（关键检查）
+          test -f kernel/msm-5.4/kernel/sched_assist/Kconfig \
+            && echo "symlink check OK" \
+            || { echo "symlink check FAILED"; ls -l kernel/msm-5.4/kernel/sched_assist; exit 1; }
 
       - name: Download clang r383902b
         run: |
@@ -38,14 +57,6 @@ jobs:
           tar -xzf /tmp/clang.tar.gz -C "$GITHUB_WORKSPACE/toolchain"
           "$GITHUB_WORKSPACE/toolchain/bin/clang" --version
 
-      - name: Optional vendor/device overlays
-        continue-on-error: true
-        run: |
-          git clone --depth=1 -b oneplus/sm8350_b_16.0.0_oneplus9rt \
-            https://github.com/one899/android_kernel_modules_and_devicetree_oneplus_sm8350.git /tmp/mods
-          [ -d /tmp/mods/vendor ] && mv /tmp/mods/vendor ./vendor || true
-          [ -d /tmp/mods/device ] && mv /tmp/mods/device ./device || true
-
       - name: ccache
         uses: actions/cache@v4
         with:
@@ -55,6 +66,7 @@ jobs:
             ccache-
 
       - name: Build kernel
+        working-directory: kernel/msm-5.4
         run: |
           set -e
           export PATH="$GITHUB_WORKSPACE/toolchain/bin:$PATH"
@@ -75,17 +87,17 @@ jobs:
       - name: Collect artifacts
         run: |
           mkdir -p artifact
-          cp out/arch/arm64/boot/Image artifact/Image
-          find out -name '*.ko' -exec cp {} artifact/ \;
+          cp kernel/msm-5.4/out/arch/arm64/boot/Image artifact/Image
+          find kernel/msm-5.4/out -name '*.ko' -exec cp {} artifact/ \;
           ls -lh artifact | head -20
 
       - name: AnyKernel3 zip
         continue-on-error: true
         run: |
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git /tmp/ak3
-          cp out/arch/arm64/boot/Image /tmp/ak3/
+          cp kernel/msm-5.4/out/arch/arm64/boot/Image /tmp/ak3/
           mkdir -p /tmp/ak3/modules/vendor/lib/modules
-          find out -name '*.ko' -exec cp {} /tmp/ak3/modules/vendor/lib/modules/ \;
+          find kernel/msm-5.4/out -name '*.ko' -exec cp {} /tmp/ak3/modules/vendor/lib/modules/ \;
           sed -i 's/^device.name1=.*/device.name1=martini/' /tmp/ak3/anykernel.sh || true
           ( cd /tmp/ak3 && zip -r9 "$GITHUB_WORKSPACE/artifact/martini-AnyKernel3.zip" . -x '.git*' README.md )
 
