@@ -1465,6 +1465,16 @@ int adreno_device_probe(struct platform_device *pdev,
 
 	device->speed_bin = status;
 
+	/*
+	 * GPU OC: force the 900MHz speed-bin table when the efused bin is a
+	 * 840MHz one. 900MHz and its voltage level (432) are defined by the
+	 * device tree, so the GMU/DCVS path accepts them.
+	 */
+	if (status == 0 || status == 5 || status == 7) {
+		pr_info("kgsl: GPU OC speed_bin %u -> 1 (900MHz table)\n", status);
+		device->speed_bin = 1;
+	}
+
 	status = adreno_of_get_power(adreno_dev, pdev);
 	if (status)
 		return status;
