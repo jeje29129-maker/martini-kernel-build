@@ -1625,7 +1625,7 @@ static const struct adreno_a6xx_core adreno_gpu_core_a660 = {
 		.features = ADRENO_RPMH | ADRENO_GPMU | ADRENO_APRIV |
 				ADRENO_IOCOHERENT | ADRENO_CONTENT_PROTECTION |
 				ADRENO_IFPC | ADRENO_PREEMPTION,
-		.gpudev = &adreno_a6xx_gmu_gpudev,
+		.gpudev = &adreno_a6xx_hwsched_gpudev,
 		.perfcounters = &adreno_a6xx_perfcounters,
 		.gmem_size = SZ_1M + SZ_512K,
 		.bus_width = 32,
@@ -1657,7 +1657,7 @@ static const struct adreno_a6xx_core adreno_gpu_core_a660v2 = {
 				ADRENO_IOCOHERENT | ADRENO_CONTENT_PROTECTION |
 				ADRENO_IFPC | ADRENO_PREEMPTION | ADRENO_ACD |
 				ADRENO_BCL,
-		.gpudev = &adreno_a6xx_gmu_gpudev,
+		.gpudev = &adreno_a6xx_hwsched_gpudev,
 		.perfcounters = &adreno_a6xx_perfcounters,
 		.gmem_size = SZ_1M + SZ_512K,
 		.bus_width = 32,
