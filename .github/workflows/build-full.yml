@@ -1,0 +1,166 @@
+name: build-full-replica
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - '.github/workflows/build-full.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+
+    steps:
+      - name: Configure Fast APT Mirror
+        uses: vegardit/fast-apt-mirror.sh@v1
+        continue-on-error: true
+
+      - name: Make Build Environment
+        timeout-minutes: 15
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev python3 \
+            zip unzip curl git make ccache rsync cpio kmod xz-utils lz4 \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            gcc-arm-linux-gnueabi device-tree-compiler dwarves
+
+      - name: Checkout Kernel Source
+        uses: actions/checkout@v4
+        with:
+          path: kernel/msm-5.4
+          fetch-depth: 1
+
+      - name: Checkout Modules Source
+        uses: actions/checkout@v4
+        with:
+          repository: one899/android_kernel_modules_and_devicetree_oneplus_sm8350
+          path: temp_modules
+          ref: oneplus/sm8350_b_16.0.0_oneplus9rt
+
+      - name: Handle Dependencies
+        run: |
+          mv temp_modules/vendor ./vendor
+          mv temp_modules/device ./device
+          rm -rf temp_modules
+          ls -ld vendor device kernel/msm-5.4
+
+      - name: Prepare Compiler
+        run: |
+          mkdir -p compiler
+          cd compiler
+          curl -fL --retry 5 --retry-delay 5 \
+            "https://github.com/Rancemxn/android_kernel_oppo_sm7325/releases/download/BuildTool/linux-x86-refs_heads_llvm-r383902b-clang-r383902.tar.gz" \
+            -o clang.tar.gz
+          mkdir -p clang-bin
+          tar -xzf clang.tar.gz -C clang-bin
+          rm clang.tar.gz
+          ./clang-bin/bin/clang --version
+
+      - name: rekernel patches
+        run: |
+          cd kernel/msm-5.4
+          curl -LSs "https://raw.githubusercontent.com/JackA1ltman/NonGKI_Kernel_Build_2nd/refs/heads/mainline/Patches/Rekernel/rekernel_patches.sh" -o rekernel_patches.sh
+          chmod +x rekernel_patches.sh
+          bash rekernel_patches.sh || true
+          mkdir -p drivers/rekernel
+          curl -LSs "https://raw.githubusercontent.com/JackA1ltman/NonGKI_Kernel_Build_2nd/refs/heads/mainline/Patches/Rekernel/rekernel_extra.patch" -o rekernel_extra.patch
+          patch -p1 < rekernel_extra.patch || true
+
+      - name: ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-full-${{ github.sha }}
+          restore-keys: |
+            ccache-full-
+
+      - name: Compile Kernel (replica of author CI)
+        working-directory: .
+        run: |
+          set -x
+          export PATH="$(pwd)/compiler/clang-bin/bin:$PATH"
+          export CROSS_COMPILE="aarch64-linux-gnu-"
+          export CCACHE_DIR="$HOME/.ccache"
+          export CCACHE_BASEDIR="$GITHUB_WORKSPACE"
+          export CCACHE_COMPILERCHECK=content
+          export CROSS_COMPILE_ARM32="arm-linux-gnueabi-"
+          export CLANG_TRIPLE="aarch64-linux-gnu-"
+          export CLANG_PATH="$(pwd)/compiler/clang-bin/bin"
+          export ARCH="arm64"
+          export SUBARCH="arm64"
+          ccache --max-size=3G
+          ccache --set-config=compression=true
+
+          cd kernel/msm-5.4
+
+          # ---- 作者 CI 的源文件替换 ----
+          rm -f fs/overlayfs/util.c
+          curl -fLSs "https://github.com/miaizhe/Kernel_oppo_sm7325_Reno10/releases/download/boot/util.c" -o fs/overlayfs/util.c
+          rm -f kernel/module.c
+          curl -fLSs "https://github.com/miaizhe/Kernel_oppo_sm7325_Reno10/releases/download/boot/module.c" -o kernel/module.c
+          rm -f include/linux/sched/user.h
+          curl -fLSs "https://github.com/miaizhe/Kernel_oppo_sm7325_Reno10/releases/download/boot/user.h" -o include/linux/sched/user.h
+          curl -LSs "https://raw.githubusercontent.com/ravindu644/Droidspaces-OSS/refs/heads/main/Documentation/resources/kernel-patches/GKI/below-kernel-6.12/001.GKI-below-6.12-fix_sysvipc_kabi_3_4_5.patch" -o sysvipc.patch
+          patch -p1 < sysvipc.patch || true
+
+          # ---- KernelSU-Next ----
+          KSU_TAG=legacy
+          curl -fLSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" -o ksu_setup.sh
+          bash ksu_setup.sh "$KSU_TAG"
+          sed -i 's|pr_info("handle_setresuid|pr_debug("handle_setresuid|' drivers/kernelsu/hook/setuid_hook.c 2>/dev/null || true
+          curl -LSs "https://raw.githubusercontent.com/JackA1ltman/NonGKI_Kernel_Build_2nd/mainline/Patches/syscall_hook_patches.sh" -o syscall_hook_patches.sh
+          chmod +x syscall_hook_patches.sh
+          bash syscall_hook_patches.sh || true
+          sed -i '/ksu_handle_devpts/d' drivers/tty/pty.c || true
+          sed -i 's/obj-$(CONFIG_KPROBES)/obj-y/g' kernel/Makefile || true
+          cat > drivers/kernelsu/feature/selinux_hide.c << 'EOF'
+          #include <linux/types.h>
+          #include <linux/kernel.h>
+          bool ksu_selinux_hide_status_get(void) { return false; }
+          void ksu_selinux_hide_status_set(bool enable) { }
+          int ksu_selinux_hide_init(void) { return 0; }
+          void ksu_selinux_hide_exit(void) { }
+          bool ksu_selinux_hide_enable(void) { return true; }
+          void ksu_selinux_hide_drop_backup_if_unused(void) { }
+          void ksu_selinux_hide_handle_second_stage(void) { }
+          void ksu_selinux_hide_handle_post_fs_data(void) { }
+          EOF
+
+          # ---- 配置 ----
+          make O=out CC="ccache clang" LLVM=1 9rt_defconfig
+          ./scripts/config --file out/.config -d CONFIG_KSU_TRACEPOINT_HOOK -e CONFIG_KSU_MANUAL_HOOK
+          ./scripts/config --file out/.config \
+            -e CONFIG_USER_NS -e CONFIG_PID_NS -e CONFIG_IPC_NS \
+            -e CONFIG_CHECKPOINT_RESTORE -e CONFIG_SYSVIPC -e CONFIG_KPROBES \
+            -e CONFIG_TMPFS_POSIX_ACL -e CONFIG_TMPFS_XATTR
+          ./scripts/config --file out/.config --enable CONFIG_CGROUP_PIDS --enable CONFIG_CGROUP_IO \
+            --enable CONFIG_CPUSETS --enable CONFIG_MEMCG --enable CONFIG_DEVTMPFS \
+            --enable CONFIG_DEVTMPFS_MOUNT --enable CONFIG_OVERLAY_FS
+
+          # ---- 版本号（与作者一致：space free）----
+          KREL_DATE=$(date +%y.%m.%d)
+          KREL="5.4.295-qgki-ColorArchive-Ultra-${KREL_DATE}"
+          printf '#!/bin/sh\necho "%s"\n' "-qgki-ColorArchive-Ultra-${KREL_DATE}" > scripts/setlocalversion
+          chmod +x scripts/setlocalversion
+          ./scripts/config --file out/.config --set-str LOCALVERSION ""
+          ./scripts/config --file out/.config -d LOCALVERSION_AUTO
+          echo "kernel release will be: $KREL"
+
+          make O=out CC="ccache clang" LLVM=1 -j"$(nproc)"
+          ls -l out/arch/arm64/boot/Image
+          strings out/arch/arm64/boot/Image | grep -m2 "Linux version"
+
+      - name: Collect
+        run: |
+          mkdir -p artifact
+          cp kernel/msm-5.4/out/arch/arm64/boot/Image artifact/Image
+          find kernel/msm-5.4/out -name '*.ko' -exec cp {} artifact/ \; || true
+          ls -lh artifact | head
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: martini-full
+          path: artifact/*
+          retention-days: 14
