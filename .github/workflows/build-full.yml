@@ -131,6 +131,9 @@ jobs:
           # ---- 配置 ----
           make O=out CC="ccache clang" LLVM=1 9rt_defconfig
           ./scripts/config --file out/.config -d CONFIG_KSU_TRACEPOINT_HOOK -e CONFIG_KSU_MANUAL_HOOK
+          # 关掉 MODVERSIONS，否则 ROM 里现成的 .ko（msm_drm 等）CRC 对不上会全部拒绝加载
+          ./scripts/config --file out/.config -d CONFIG_MODVERSIONS
+          ./scripts/config --file out/.config -d CONFIG_ASM_MODVERSIONS
           ./scripts/config --file out/.config \
             -e CONFIG_USER_NS -e CONFIG_PID_NS -e CONFIG_IPC_NS \
             -e CONFIG_CHECKPOINT_RESTORE -e CONFIG_SYSVIPC -e CONFIG_KPROBES \
