@@ -1,0 +1,33 @@
+--- a/kernel/sys.c
++++ b/kernel/sys.c
+@@ -1246,17 +1246,22 @@
+ 
+ 	down_read(&uts_sem);
+ 	memcpy(&tmp, utsname(), sizeof(tmp));
+ 	/*
+-	 * Android 25Q4 and later make netbpfload reject kernels older than
+-	 * 5.10 based solely on uname(2).  This 5.4 vendor kernel carries the
+-	 * required 5.10 BPF backport, so expose the corresponding compatibility
+-	 * level only to that loader.  Keep the real release visible everywhere
+-	 * else: globally changing UTS_RELEASE would also change module vermagic
+-	 * and userspace feature selection unrelated to BPF.
++	 * Android 25Q4/26Q2 make netbpfload reject kernels older than 5.10,
++	 * and 26Q4 (API 37.1+) raises that to 5.15 with exit(7) +
++	 * reboot_on_failure.  The checks only read uname(2) via
++	 * sscanf("%d.%d.%d") on utsname.release and compare
++	 * (major<<8)|minor against {5.10, 5.15, 6.1}, and require patch
++	 * > 135 on the 5.15 branch.  This 5.4 vendor kernel carries the
++	 * required BPF backport, so expose 5.15.136 only to the loader.
++	 * Keep the real release visible everywhere else: globally changing
++	 * UTS_RELEASE would also change module vermagic and userspace
++	 * feature selection unrelated to BPF.
+ 	 */
+-	if (!strcmp(current->comm, "netbpfload")) {
+-		strscpy(tmp.release, "5.10.199-dsu-bpf-compat",
++	if (!strcmp(current->comm, "netbpfload") ||
++	    !strcmp(current->comm, "bpfloader")) {
++		strscpy(tmp.release, "5.15.136-dsu-bpf-compat",
+ 			sizeof(tmp.release));
+ 	}
+ 	up_read(&uts_sem);
+ 	if (copy_to_user(name, &tmp, sizeof(tmp)))

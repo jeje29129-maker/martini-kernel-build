@@ -1,0 +1,11 @@
+--- arch/arm64/configs/9rt_defconfig	2026-12-06 10:26:24.762998955 +0800
++++ /data/user/0/com.dsh.mobile/files/work/9rt_defconfig.new	2026-12-06 10:16:44.738999176 +0800
+@@ -6915,7 +6915,7 @@
+ # CONFIG_DEBUG_INFO_REDUCED is not set
+ # CONFIG_DEBUG_INFO_SPLIT is not set
+ CONFIG_DEBUG_INFO_DWARF4=y
+-# CONFIG_DEBUG_INFO_BTF is not set
++CONFIG_DEBUG_INFO_BTF=y
+ # CONFIG_GDB_SCRIPTS is not set
+ # CONFIG_ENABLE_MUST_CHECK is not set
+ CONFIG_FRAME_WARN=2048
