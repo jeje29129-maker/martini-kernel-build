@@ -23,6 +23,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y bc bison flex libssl-dev libelf-dev python3 \
+            pahole dwarves \
             zip unzip curl git make ccache rsync cpio kmod xz-utils lz4 \
             gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu gcc-arm-linux-gnueabi \
             device-tree-compiler
