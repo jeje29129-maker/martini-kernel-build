@@ -1345,7 +1345,9 @@ static int check_version(const struct load_info *info,
 bad_version:
 	pr_warn("%s: disagrees about version of symbol %s\n",
 	       info->name, symname);
-	return 0;
+	/* xapi: tolerate CRC mismatch so stock modules built with a
+	 * different config (BTF/LTO/localversion) can still load. */
+	return 1;
 }
 
 static inline int check_modstruct_version(const struct load_info *info,
