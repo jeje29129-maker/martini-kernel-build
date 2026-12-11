@@ -66,15 +66,81 @@ jobs:
           restore-keys: |
             ccache-
 
+      - name: Setup KernelSU + SYSVIPC patches
+        working-directory: kernel/msm-5.4
+        run: |
+          set -e
+          # ==== SYSVIPC/namespace 所需补丁（与 p0_lkm_test.yaml 一致）====
+          # 注意：这里**不能**覆盖 kernel/module.c —— 仓库里 a30984d4f 的
+          # check_version() return 1 是修 module_layout CRC 的，覆盖掉会
+          # 让 msm_drm 等原厂模块全部加载失败 -> 开不了机。
+          rm -f fs/overlayfs/util.c
+          curl -fLSs --retry 3 "https://github.com/miaizhe/Kernel_oppo_sm7325_Reno10/releases/download/boot/util.c" -o fs/overlayfs/util.c
+          rm -f include/linux/sched/user.h
+          curl -fLSs --retry 3 "https://github.com/miaizhe/Kernel_oppo_sm7325_Reno10/releases/download/boot/user.h" -o include/linux/sched/user.h
+          curl -fLSs --retry 3 "https://raw.githubusercontent.com/ravindu644/Droidspaces-OSS/refs/heads/main/Documentation/resources/kernel-patches/GKI/below-kernel-6.12/001.GKI-below-6.12-fix_sysvipc_kabi_3_4_5.patch" -o 001.GKI-below-6.12-fix_sysvipc_kabi_3_4_5.patch
+          patch -p1 < 001.GKI-below-6.12-fix_sysvipc_kabi_3_4_5.patch || true
+
+          # ==== KernelSU-Next (LKM + kprobes hook)，与 p0_lkm_test 相同 ref ====
+          KSU_TAG=465490a26667ba4cf00b3be975a7e28e53978829
+          echo "Using KernelSU-Next ref: $KSU_TAG"
+          curl -fLSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" -o ksu_setup.sh
+          bash ksu_setup.sh "$KSU_TAG"
+          sed -i 's|pr_info("handle_setresuid|pr_debug("handle_setresuid|' drivers/kernelsu/hook/setuid_hook.c 2>/dev/null || true
+
+          # ==== 导出 KSU(LKM) 需要的内核符号（缺了 kernelsu.ko 装不上 -> 没 root）====
+          SYMS="alloc_uid avc_ss_reset avtab_alloc avtab_destroy avtab_insert_nonunique avtab_search_node avtab_search_node_next change_pid do_mount ebitmap_get_bit ebitmap_set_bit ext4_unregister_sysfs free_uid hashtab_insert hashtab_search mntns_operations ns_get_path policydb_write put_seccomp_filter selinux_blob_sizes selinux_state selinux_status_update_policyload selnl_notify_policyload set_fs_pwd strncpy_from_unsafe_user tasklist_lock path_umount task_work_add uts_sem"
+          fixed_file() {
+            case "$1" in
+              __arm64_sys_close)      echo fs/open.c ;;
+              __arm64_sys_setns)      echo kernel/nsproxy.c ;;
+              __arm64_sys_unshare)    echo kernel/fork.c ;;
+              __tracepoint_sys_enter) echo kernel/trace/trace_syscalls.c ;;
+              path_umount)            echo fs/namespace.c ;;
+              task_work_add)          echo kernel/task_work.c ;;
+              uts_sem)                echo kernel/utsname.c ;;
+              tasklist_lock)          echo kernel/fork.c ;;
+            esac
+          }
+          find_def() {
+            s="$1"
+            for pat in "^[A-Za-z_][A-Za-z0-9_ \*]*[ \*]${s}\(" "^${s}\(" "^[A-Za-z_][A-Za-z0-9_ \*]*[ \*]${s}[ \t]*(=|;)" "^[A-Za-z_][A-Za-z0-9_ \*]*[ \*]${s}[ \t]+[A-Za-z_]"; do
+              f=$(grep -rlnE --include='*.c' "$pat" kernel fs mm security net drivers 2>/dev/null | head -1)
+              if [ -n "$f" ]; then echo "$f"; return 0; fi
+            done
+            return 0
+          }
+          export_one() {
+            s="$1"
+            f="$(fixed_file "$s")"
+            if [ -z "$f" ]; then f="$(find_def "$s")"; fi
+            if [ -z "$f" ] || [ ! -f "$f" ]; then echo "FAIL $s (not found)"; return 0; fi
+            if grep -q "EXPORT_SYMBOL(${s})" "$f"; then echo "SKIP $s (already)"; return 0; fi
+            if [ "$s" = "path_umount" ]; then
+              printf '\nextern int path_umount(struct path *path, int flags);\n#include <linux/export.h>\nEXPORT_SYMBOL(path_umount);\n' >> "$f"
+            else
+              printf '\n#include <linux/export.h>\nEXPORT_SYMBOL(%s);\n' "$s" >> "$f"
+            fi
+            echo "OK   $s -> $f"
+            return 0
+          }
+          for s in __arm64_sys_close __arm64_sys_setns __arm64_sys_unshare __tracepoint_sys_enter; do export_one "$s"; done
+          for s in $SYMS; do export_one "$s"; done
+          echo "=== header check ==="
+          git status --porcelain | grep -E '\.h$' && echo "!! HEADER MODIFIED" || echo "no header modified (good)"
+
       - name: Build kernel
         working-directory: kernel/msm-5.4
         run: |
           set -e
-          # 只掐掉 scm 的 "+" 后缀，保留 CONFIG_LOCALVERSION
-          # （仓库没有 tag 时 setlocalversion 会无条件追加 "+"，导致原厂
-          #   /vendor/lib/modules/*.ko 的 vermagic 对不上而无法加载）
-          sed -i 's|scm=$(scm_version --short)|scm=|' scripts/setlocalversion
-          grep -n 'scm=' scripts/setlocalversion | tail -3
+          # kernel release 必须无空格（same_magic() 只跳过第一个空格，有空格
+          # 会让 /vendor/lib/modules/*.ko vermagic 全部对不上 -> 开不了机）
+          KREL="5.4.295-qgki-ColorArchive-Ultra-lkm"
+          case "$KREL" in
+            *" "*) echo "FATAL: kernel release contains a space: $KREL"; exit 1 ;;
+          esac
+          printf '#!/bin/sh\necho "%s"\n' "-qgki-ColorArchive-Ultra-lkm" > scripts/setlocalversion
+          chmod +x scripts/setlocalversion
           export PATH="$GITHUB_WORKSPACE/toolchain/bin:$PATH"
           export ARCH=arm64
           export SUBARCH=arm64
@@ -85,6 +151,46 @@ jobs:
           ccache --set-config=compression=true
 
           make O=out CC="ccache clang" LLVM=1 9rt_defconfig
+
+          # ==== 补上 9rt_defconfig 里被关掉、但能正常开机的内核需要的项 ====
+          # （与 p0_lkm_test.yaml 完全一致；build.yml 之前一行都没有，
+          #   导致编出的内核 SYSVIPC=n / DEVTMPFS=n / 没有 KSU）
+          ./scripts/config --file out/.config \
+            -d CONFIG_KSU_TRACEPOINT_HOOK \
+            -m CONFIG_KSU \
+            -d CONFIG_KSU_MANUAL_HOOK \
+            -e CONFIG_KSU_KPROBES_HOOK
+          ./scripts/config --file out/.config \
+            -e CONFIG_USER_NS \
+            -e CONFIG_PID_NS \
+            -e CONFIG_IPC_NS \
+            -e CONFIG_CHECKPOINT_RESTORE \
+            -e CONFIG_SYSVIPC \
+            -e CONFIG_KPROBES \
+            -e CONFIG_FTRACE_SYSCALLS \
+            -e CONFIG_TMPFS_POSIX_ACL \
+            -e CONFIG_TMPFS_XATTR
+          ./scripts/config --file out/.config --enable CONFIG_CGROUP_PIDS
+          ./scripts/config --file out/.config --enable CONFIG_CGROUP_IO
+          ./scripts/config --file out/.config --enable CONFIG_CPUSETS
+          ./scripts/config --file out/.config --enable CONFIG_MEMCG
+          ./scripts/config --file out/.config --enable CONFIG_DEVTMPFS
+          ./scripts/config --file out/.config --enable CONFIG_DEVTMPFS_MOUNT
+          ./scripts/config --file out/.config --enable CONFIG_OVERLAY_FS
+          ./scripts/config --file out/.config --set-str LOCALVERSION ""
+          ./scripts/config --file out/.config -d CONFIG_LOCALVERSION_AUTO
+          # ==== 关掉 BTF ====
+          # 开 CONFIG_DEBUG_INFO_BTF=y 后 BPF_PROG_LOAD 对
+          # schedcls_tether_downstream6_ether 返回 -1 (Invalid argument)
+          # -> bpfloader status 38 -> init 'reboot,bpfloader-failed' 整机重启，
+          # 表现就是"刷了不开机"。活内核(能开机的那颗)是 n。
+          ./scripts/config --file out/.config -d CONFIG_DEBUG_INFO_BTF
+
+          make O=out CC="ccache clang" LLVM=1 olddefconfig
+          echo "=== 关键项确认 ==="
+          grep -E "^(CONFIG_KSU|CONFIG_SYSVIPC|CONFIG_USER_NS|CONFIG_DEVTMPFS|CONFIG_DEBUG_INFO_BTF|CONFIG_LOCALVERSION)=" out/.config || true
+          grep -n "DEBUG_INFO_BTF" out/.config || true
+
           make O=out CC="ccache clang" LLVM=1 -j"$(nproc)"
 
           ls -l out/arch/arm64/boot/Image
@@ -104,8 +210,71 @@ jobs:
           cp kernel/msm-5.4/out/arch/arm64/boot/Image /tmp/ak3/
           mkdir -p /tmp/ak3/modules/vendor/lib/modules
           find kernel/msm-5.4/out -name '*.ko' -exec cp {} /tmp/ak3/modules/vendor/lib/modules/ \;
-          sed -i 's/^device.name1=.*/device.name1=martini/' /tmp/ak3/anykernel.sh || true
+          # 用适配好的脚本整体覆盖模板脚本：
+          #  - 模板的 BLOCK 是 Galaxy Nexus(omap) 路径，本机不存在，刷写直接 abort
+          #  - 模板 IS_SLOT_DEVICE=0，本机是 A/B
+          #  - 模板正文是 dump_boot/write_boot + init.tuna.rc/fstab.tuna 改写，
+          #    本机 ramdisk 没这些文件；改为 split_boot/flash_boot 只换内核，
+          #    保留原 ramdisk（KernelSU 注入的 kernelsu.ko / 厂商早期模块不动）
+          #  - 模板的 device.name4/name5 是空的，配合 do.devicecheck=1 会误判，
+          #    这里只写真实机型，去掉空项
+          cat > /tmp/ak3/anykernel.sh <<'AK_EOF'
+          ### AnyKernel3 Ramdisk Mod Script
+          ## martini (OnePlus 9RT / MT2110 / OP5154L1) - AK3 port
+          # kernel-only flash: split_boot + flash_boot keeps the existing ramdisk
+          # (and therefore the KernelSU injected kernelsu.ko / vendor early modules) intact
+
+          ### AnyKernel setup
+          # global properties
+          properties() { '
+          kernel.string=ColorArchive-Ultra 5.4.295 (OnePlus 9RT / martini)
+          do.devicecheck=1
+          do.modules=0
+          do.systemless=1
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=martini
+          device.name2=OP5154L1
+          device.name3=MT2110
+          supported.versions=
+          supported.patchlevels=
+          supported.vendorpatchlevels=
+          '; } # end properties
+
+
+          ### AnyKernel install
+          ## boot files attributes
+          boot_attributes() {
+          set_perm_recursive 0 0 755 644 $RAMDISK/*;
+          set_perm_recursive 0 0 750 750 $RAMDISK/init* $RAMDISK/sbin;
+          } # end attributes
+
+          # boot shell variables
+          # A/B device: BLOCK is resolved to boot$SLOT by ak3-core (by-name/boot_a here)
+          BLOCK=boot;
+          IS_SLOT_DEVICE=1;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
+          # ramdisk is never repacked here, so skip the Magisk ramdisk check
+          # and the pointless kernel unpack/repack round trip
+          NO_MAGISK_CHECK=1;
+
+          # import functions/variables and setup patching - see for reference (DO NOT REMOVE)
+          . tools/ak3-core.sh;
+
+          # boot install
+          # split_boot: dd the partition out and split it (no ramdisk unpack)
+          # flash_boot: swap in Image, repack with the untouched ramdisk, dd it back
+          split_boot;
+          flash_boot;
+          ## end boot install
+          AK_EOF
+          # 自检：防止再把模板脚本打进去（失败只让本步红，不阻断 artifact）
+          grep -q '^BLOCK=boot;' /tmp/ak3/anykernel.sh || { echo "FAIL: BLOCK 不是 boot"; exit 1; }
+          grep -q '^IS_SLOT_DEVICE=1;' /tmp/ak3/anykernel.sh || { echo "FAIL: IS_SLOT_DEVICE 不是 1"; exit 1; }
+          grep -q '^device.name4=$' /tmp/ak3/anykernel.sh && { echo "FAIL: 残留空的 device.name4"; exit 1; } || true
           ( cd /tmp/ak3 && zip -r9 "$GITHUB_WORKSPACE/artifact/martini-AnyKernel3.zip" . -x '.git*' README.md )
+          echo "AK3 zip 生成完成"
 
       - uses: actions/upload-artifact@v4
         with:
