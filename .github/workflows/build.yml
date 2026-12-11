@@ -81,6 +81,21 @@ jobs:
           curl -fLSs --retry 3 "https://raw.githubusercontent.com/ravindu644/Droidspaces-OSS/refs/heads/main/Documentation/resources/kernel-patches/GKI/below-kernel-6.12/001.GKI-below-6.12-fix_sysvipc_kabi_3_4_5.patch" -o 001.GKI-below-6.12-fix_sysvipc_kabi_3_4_5.patch
           patch -p1 < 001.GKI-below-6.12-fix_sysvipc_kabi_3_4_5.patch || true
 
+          # 5.4 的 include/linux/preempt.h 在 #ifdef MODULE 里 #undef 了
+          # preempt_enable_no_resched_notrace（5.10+ 上游已删掉这个 #undef），
+          # 而 KernelSU-Next 按 5.10+ 写，在 4 处直接调用它：
+          #   feature/sucompat.c:179 / hook/hook_manager.c:284
+          #   hook/syscall_table_hook.c:127 / runtime/ksud_integration.c:726
+          # 模块编译时宏没了 -> implicit declaration -> -Werror 直接编译失败
+          # （run #26 就死在这里）。只删这一条 #undef，恢复原始宏定义，
+          # 语义与 5.10+ 一致；另外三个 undef 的宏 KSU 根本不用，保持不动。
+          sed -i '/^#undef preempt_enable_no_resched_notrace$/d' include/linux/preempt.h
+          grep -q "preempt_enable_no_resched_notrace()" include/linux/preempt.h \
+            || { echo "FAIL: preempt_enable_no_resched_notrace 补丁没生效"; exit 1; }
+          grep -c "^#undef preempt_enable_no_resched_notrace$" include/linux/preempt.h | grep -q "^0$" \
+            || { echo "FAIL: #undef 还在"; exit 1; }
+          echo "preempt.h 补丁 OK"
+
           # ==== KernelSU-Next (LKM + kprobes hook)，与 p0_lkm_test 相同 ref ====
           KSU_TAG=465490a26667ba4cf00b3be975a7e28e53978829
           echo "Using KernelSU-Next ref: $KSU_TAG"
