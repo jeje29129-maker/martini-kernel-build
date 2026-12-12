@@ -103,6 +103,51 @@ jobs:
           bash ksu_setup.sh "$KSU_TAG"
           sed -i 's|pr_info("handle_setresuid|pr_debug("handle_setresuid|' drivers/kernelsu/hook/setuid_hook.c 2>/dev/null || true
 
+          # run #27 死因：KSU 的 kernel/Kbuild 是在【编译 drivers/kernelsu 时】才用
+          # $(shell sed -i '/^static bool is_mnt_ns_file/i ...') 把 can_umount/path_umount
+          # 定义插进 fs/namespace.c，而 fs/namespace.o 早在那之前 5 分钟就编完了、之后再没重编，
+          # 定义根本没进 vmlinux，只剩我们追加的 EXPORT_SYMBOL 和 KSU 的 extern 声明
+          # -> ld.lld: error: undefined symbol: path_umount
+          # 这里在 setup 阶段（编译开始前）就把定义写进去；KSU 的 sed 看到 ^int path_umount
+          # 已存在会自动跳过，不会重复定义。
+          if ! grep -qE '^int path_umount\(' fs/namespace.c; then
+            P=fs/namespace.c
+            printf '%s\n' '' >> "$P"
+            printf '%s\n' 'static int can_umount(const struct path *path, int flags)' >> "$P"
+            printf '%s\n' '{' >> "$P"
+            printf '%s\n' '    struct mount *mnt = real_mount(path->mnt);' >> "$P"
+            printf '%s\n' '    if (flags & ~(MNT_FORCE | MNT_DETACH | MNT_EXPIRE | UMOUNT_NOFOLLOW))' >> "$P"
+            printf '%s\n' '        return -EINVAL;' >> "$P"
+            printf '%s\n' '    if (!may_mount())' >> "$P"
+            printf '%s\n' '        return -EPERM;' >> "$P"
+            printf '%s\n' '    if (path->dentry != path->mnt->mnt_root)' >> "$P"
+            printf '%s\n' '        return -EINVAL;' >> "$P"
+            printf '%s\n' '    if (!check_mnt(mnt))' >> "$P"
+            printf '%s\n' '        return -EINVAL;' >> "$P"
+            printf '%s\n' '    if (mnt->mnt.mnt_flags & MNT_LOCKED)' >> "$P"
+            printf '%s\n' '        return -EINVAL;' >> "$P"
+            printf '%s\n' '    if (flags & MNT_FORCE && !capable(CAP_SYS_ADMIN))' >> "$P"
+            printf '%s\n' '        return -EPERM;' >> "$P"
+            printf '%s\n' '    return 0;' >> "$P"
+            printf '%s\n' '}' >> "$P"
+            printf '%s\n' '' >> "$P"
+            printf '%s\n' 'int path_umount(struct path *path, int flags)' >> "$P"
+            printf '%s\n' '{' >> "$P"
+            printf '%s\n' '    struct mount *mnt = real_mount(path->mnt);' >> "$P"
+            printf '%s\n' '    int ret;' >> "$P"
+            printf '%s\n' '    ret = can_umount(path, flags);' >> "$P"
+            printf '%s\n' '    if (!ret)' >> "$P"
+            printf '%s\n' '        ret = do_umount(mnt, flags);' >> "$P"
+            printf '%s\n' '    dput(path->dentry);' >> "$P"
+            printf '%s\n' '    mntput_no_expire(mnt);' >> "$P"
+            printf '%s\n' '    return ret;' >> "$P"
+            printf '%s\n' '}' >> "$P"
+            echo "path_umount/can_umount 已补入 fs/namespace.c"
+          else
+            echo "fs/namespace.c 已有 path_umount，跳过注入"
+          fi
+          grep -qE '^int path_umount\(' fs/namespace.c || { echo "FAIL: path_umount 定义没写进去"; exit 1; }
+
           # ==== 导出 KSU(LKM) 需要的内核符号（缺了 kernelsu.ko 装不上 -> 没 root）====
           SYMS="alloc_uid avc_ss_reset avtab_alloc avtab_destroy avtab_insert_nonunique avtab_search_node avtab_search_node_next change_pid do_mount ebitmap_get_bit ebitmap_set_bit ext4_unregister_sysfs free_uid hashtab_insert hashtab_search mntns_operations ns_get_path policydb_write put_seccomp_filter selinux_blob_sizes selinux_state selinux_status_update_policyload selnl_notify_policyload set_fs_pwd strncpy_from_unsafe_user tasklist_lock path_umount task_work_add uts_sem"
           fixed_file() {
