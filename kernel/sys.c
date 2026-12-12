@@ -8,6 +8,7 @@
 #include <linux/export.h>
 #include <linux/mm.h>
 #include <linux/utsname.h>
+#include <linux/moduleparam.h>
 #include <linux/mman.h>
 #include <linux/reboot.h>
 #include <linux/prctl.h>
@@ -1240,6 +1241,18 @@ static int override_release(char __user *release, size_t len)
 	return ret;
 }
 
+/*
+ * uname.release reported to netbpfload/bpfloader only. Runtime-switchable:
+ *   default 5.10.199-dsu-bpf-compat  -> boots Android 26Q2 (API 37.0)
+ *   5.15.136-dsu-bpf-compat          -> boots Android 17 QPR1 (API 37.1+)
+ * Flip with:  echo <value> > /sys/module/kernel/parameters/bpf_kver
+ * (written by the bpf_kver KSU module at post-fs-data, well before the
+ *  bpfloader service starts at ~6.6s; post-fs-data runs at ~2.3s).
+ */
+static char bpf_kver[32] = "5.10.199-dsu-bpf-compat";
+module_param_string(bpf_kver, bpf_kver, sizeof(bpf_kver), 0644);
+MODULE_PARM_DESC(bpf_kver, "uname.release reported to netbpfload/bpfloader");
+
 SYSCALL_DEFINE1(newuname, struct new_utsname __user *, name)
 {
 	struct new_utsname tmp;
@@ -1270,7 +1283,7 @@ SYSCALL_DEFINE1(newuname, struct new_utsname __user *, name)
 
 	if (!strcmp(current->comm, "netbpfload") ||
 	    !strcmp(current->comm, "bpfloader")) {
-		strscpy(tmp.release, "5.15.136-dsu-bpf-compat",
+		strscpy(tmp.release, bpf_kver,
 			sizeof(tmp.release));
 	}
 	up_read(&uts_sem);
