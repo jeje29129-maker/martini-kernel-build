@@ -1253,14 +1253,22 @@ SYSCALL_DEFINE1(newuname, struct new_utsname __user *, name)
 	 * sscanf("%d.%d.%d") on utsname.release and compare
 	 * (major<<8)|minor against {5.10, 5.15, 6.1}, and require patch
 	 * > 135 on the 5.15 branch.  This 5.4 vendor kernel carries the
-	 * required BPF backport, so expose 5.15.136 only to the loader.
+	 * required BPF backport, so expose 5.10.199 only to the loader.
+	 * Reporting 5.15.136 instead makes netbpfload pick the 5.15-only BPF
+	 * program variant bind4_inet4_bind_5_15_t out of netd.o, which this
+	 * 5.4 verifier rejects (R0 has value 0x3, expected 0x0..0x1 -> -22),
+	 * so netd.o fails to load and bpfloader exits 38 ->
+	 * reboot,bpfloader-failed -> the device never boots.
+	 * Measured on device: BTF=y + 5.15.136 dies in offload.o, BTF=n +
+	 * 5.15.136 dies in netd.o, BTF=n + 5.10.199 gives bpfloader status 0.
+	 * Switch back to 5.15.136 only once the system image is API 37.1+ (26Q4).
 	 * Keep the real release visible everywhere else: globally changing
 	 * UTS_RELEASE would also change module vermagic and userspace
 	 * feature selection unrelated to BPF.
 	 */
 	if (!strcmp(current->comm, "netbpfload") ||
 	    !strcmp(current->comm, "bpfloader")) {
-		strscpy(tmp.release, "5.15.136-dsu-bpf-compat",
+		strscpy(tmp.release, "5.10.199-dsu-bpf-compat",
 			sizeof(tmp.release));
 	}
 	up_read(&uts_sem);
