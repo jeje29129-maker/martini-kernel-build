@@ -217,7 +217,7 @@ jobs:
           #   导致编出的内核 SYSVIPC=n / DEVTMPFS=n / 没有 KSU）
           ./scripts/config --file out/.config \
             -d CONFIG_KSU_TRACEPOINT_HOOK \
-            -m CONFIG_KSU \
+            -e CONFIG_KSU \
             -d CONFIG_KSU_MANUAL_HOOK \
             -e CONFIG_KSU_KPROBES_HOOK
           ./scripts/config --file out/.config \
