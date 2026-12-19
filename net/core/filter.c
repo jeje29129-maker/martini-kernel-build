@@ -6108,6 +6108,13 @@ sock_addr_func_proto(enum bpf_func_id func_id, const struct bpf_prog *prog)
 	 */
 	case BPF_FUNC_get_current_uid_gid:
 		return &bpf_get_current_uid_gid_proto;
+	/* 5.15 allows the 5_15 bind programs (netd.o) to call
+	 * bpf_get_current_pid_tgid(); without this netbpfload fails with
+	 * "unknown func bpf_get_current_pid_tgid#14" -> netd.o -22 ->
+	 * bpfloader status 38 -> reboot,bpfloader-failed.
+	 */
+	case BPF_FUNC_get_current_pid_tgid:
+		return &bpf_get_current_pid_tgid_proto;
 	case BPF_FUNC_bind:
 		switch (prog->expected_attach_type) {
 		case BPF_CGROUP_INET4_CONNECT:
