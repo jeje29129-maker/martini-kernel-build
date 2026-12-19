@@ -102,6 +102,52 @@ jobs:
           curl -fLSs "https://raw.githubusercontent.com/ReSukiSU/ReSukiSU/main/kernel/setup.sh" -o ksu_setup.sh
           bash ksu_setup.sh "$KSU_TAG"
           sed -i 's|pr_info("handle_setresuid|pr_debug("handle_setresuid|' drivers/kernelsu/hook/setuid_hook.c 2>/dev/null || true
+          # ==== ReSukiSU 5.4 兼容补丁（run #39 编译失败）====
+          # 1) manager/pkg_observer.c 用 5.9+ 的 fsnotify_ops.handle_inode_event，
+          #    5.4 只有 handle_event（签名不同）-> -Werror 编译失败
+          # 2) feature/sucompat.c 直接调 strncpy_from_user_nofault（5.8+ 才有），
+          #    5.4 只有 strncpy_from_unsafe_user -> 改用仓库自带的 ksu_strncpy_from_user_nofault
+          python3 - <<'PY'
+          import io, re, sys
+          p = "drivers/kernelsu/manager/pkg_observer.c"
+          s = io.open(p).read()
+          old = "static const struct fsnotify_ops ksu_ops = {\n    .handle_inode_event = ksu_handle_inode_event,\n};"
+          new = (
+              "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 9, 0)\n"
+              "static int ksu_handle_event(struct fsnotify_group *group, struct inode *inode,\n"
+              "                            u32 mask, const void *data, int data_type,\n"
+              "                            const struct qstr *file_name, u32 cookie,\n"
+              "                            struct fsnotify_iter_info *iter_info)\n"
+              "{\n"
+              "    return ksu_handle_inode_event(NULL, mask, inode, NULL, file_name, cookie);\n"
+              "}\n"
+              "#endif\n"
+              "\n"
+              "static const struct fsnotify_ops ksu_ops = {\n"
+              "#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 9, 0)\n"
+              "    .handle_inode_event = ksu_handle_inode_event,\n"
+              "#else\n"
+              "    .handle_event = ksu_handle_event,\n"
+              "#endif\n"
+              "};"
+          )
+          if old not in s:
+              sys.exit("FAIL: pkg_observer.c 锚点没找到")
+          s = s.replace(old, new, 1)
+          io.open(p, "w").write(s)
+
+          p = "drivers/kernelsu/feature/sucompat.c"
+          s = io.open(p).read()
+          n = len(re.findall(r"(?<!ksu_)strncpy_from_user_nofault\(", s))
+          s = re.sub(r"(?<!ksu_)strncpy_from_user_nofault\(", "ksu_strncpy_from_user_nofault(", s)
+          io.open(p, "w").write(s)
+          print("pkg_observer patched; sucompat replaced", n)
+          PY
+          grep -q "ksu_handle_event" drivers/kernelsu/manager/pkg_observer.c \
+            || { echo "FAIL: pkg_observer 补丁没生效"; exit 1; }
+          grep -q "ksu_strncpy_from_user_nofault(" drivers/kernelsu/feature/sucompat.c \
+            || { echo "FAIL: sucompat 补丁没生效"; exit 1; }
+          echo "ReSukiSU 5.4 兼容补丁 OK"
 
           # run #27 死因：KSU 的 kernel/Kbuild 是在【编译 drivers/kernelsu 时】才用
           # $(shell sed -i '/^static bool is_mnt_ns_file/i ...') 把 can_umount/path_umount
