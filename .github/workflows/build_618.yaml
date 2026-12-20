@@ -23,7 +23,7 @@ jobs:
           sudo apt-get install -y bc bison flex libssl-dev libelf-dev python3 \
             dwarves pahole zip unzip curl git make ccache rsync cpio kmod \
             xz-utils lz4 device-tree-compiler openssl libclang-dev bindgen \
-            libdw-dev elfutils libelf-dev \
+            libdw-dev elfutils libelf-dev libbpf-dev zlib1g-dev \
             software-properties-common wget
 
       - name: Install Clang 19 (apt.llvm.org)
@@ -41,6 +41,18 @@ jobs:
           done
           "$GITHUB_WORKSPACE/toolchain/bin/clang" --version
           ls "$GITHUB_WORKSPACE/toolchain/bin" | head -30
+
+      - name: Build pahole 1.27 (per-CPU var limit removed)
+        run: |
+          set -e
+          git clone --depth=1 --branch v1.27 https://github.com/acmel/dwarves.git /tmp/dwarves
+          cd /tmp/dwarves
+          mkdir build && cd build
+          cmake -DCMAKE_BUILD_TYPE=Release -D__LIB=lib -DLIBBPF_EMBEDDED=OFF ..
+          make -j$(nproc)
+          sudo make install
+          sudo ldconfig
+          pahole --version
 
       - name: Install Rust 1.85.1
         run: |
