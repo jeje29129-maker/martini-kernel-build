@@ -1,0 +1,85 @@
+name: build-martini-618
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: martini-618-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+
+    steps:
+      - name: Configure fast apt mirror
+        uses: vegardit/fast-apt-mirror.sh@v1
+        continue-on-error: true
+
+      - name: Install build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev python3 \
+            dwarves pahole zip unzip curl git make ccache rsync cpio kmod \
+            xz-utils lz4 device-tree-compiler openssl libclang-dev bindgen
+
+      - name: Install Rust 1.85.1
+        run: |
+          curl -sSf https://sh.rustup.rs -o /tmp/rustup.sh
+          sh /tmp/rustup.sh -y --default-toolchain 1.85.1 --profile minimal
+          . "$HOME/.cargo/env"
+          rustc --version
+          cargo --version
+          bindgen --version
+
+      - name: Checkout 6.18 kernel source
+        run: |
+          git clone --depth=1 --branch main \
+            https://github.com/one899/android_kernel_oneplus_martini.git kernel
+          git -C kernel log -1 --oneline
+          du -sh kernel
+
+      - name: Checkout 6.18 modules and device tree
+        run: |
+          git clone --depth=1 --branch main \
+            https://github.com/one899/android_kernel_modules_and_devicetree_oneplus_martini.git oplus
+          git -C oplus log -1 --oneline
+          du -sh oplus
+
+      - name: Download LLVM 19.1.7
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/toolchain"
+          curl -fL --retry 5 --retry-delay 5 \
+            "https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/clang+llvm-19.1.7-x86_64-linux-gnu.tar.xz" \
+            -o /tmp/clang.tar.xz
+          tar -xJf /tmp/clang.tar.xz -C "$GITHUB_WORKSPACE/toolchain" --strip-components=1
+          rm -f /tmp/clang.tar.xz
+          "$GITHUB_WORKSPACE/toolchain/bin/clang" --version
+
+      - name: Configure
+        run: |
+          set -e
+          export PATH="$GITHUB_WORKSPACE/toolchain/bin:$PATH"
+          . "$HOME/.cargo/env"
+          cd kernel
+          make O=../out ARCH=arm64 LLVM=1 LLVM_IAS=1 martini_defconfig
+          grep -E "CONFIG_LOCALVERSION=|CONFIG_RUST=|CONFIG_DEBUG_INFO_BTF=" ../out/.config
+
+      - name: Build Image
+        run: |
+          set -e
+          export PATH="$GITHUB_WORKSPACE/toolchain/bin:$PATH"
+          . "$HOME/.cargo/env"
+          cd kernel
+          make O=../out ARCH=arm64 LLVM=1 LLVM_IAS=1 -j$(nproc) Image
+          ls -lh ../out/arch/arm64/boot/Image
+          file ../out/arch/arm64/boot/Image
+
+      - name: Upload Image
+        uses: actions/upload-artifact@v4
+        with:
+          name: martini-618-Image
+          path: |
+            out/arch/arm64/boot/Image
+          retention-days: 30
