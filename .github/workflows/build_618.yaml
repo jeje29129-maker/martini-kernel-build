@@ -83,7 +83,7 @@ jobs:
           export PATH="$GITHUB_WORKSPACE/toolchain/bin:$PATH"
           . "$HOME/.cargo/env"
           cd kernel
-          make O=../out ARCH=arm64 LLVM=1 LLVM_IAS=1 martini_defconfig
+          make O=../out ARCH=arm64 LLVM=1 LLVM_IAS=1 LOCALVERSION= martini_defconfig
           grep -E "CONFIG_LOCALVERSION=|CONFIG_RUST=|CONFIG_DEBUG_INFO_BTF=" ../out/.config
 
       - name: Build Image
@@ -92,7 +92,7 @@ jobs:
           export PATH="$GITHUB_WORKSPACE/toolchain/bin:$PATH"
           . "$HOME/.cargo/env"
           cd kernel
-          make O=../out ARCH=arm64 LLVM=1 LLVM_IAS=1 -j$(nproc) Image
+          make O=../out ARCH=arm64 LLVM=1 LLVM_IAS=1 LOCALVERSION= -j$(nproc) Image
           ls -lh ../out/arch/arm64/boot/Image
           file ../out/arch/arm64/boot/Image
 
